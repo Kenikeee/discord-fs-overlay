@@ -4,9 +4,11 @@
 mod discord;
 mod kwin;
 mod render;
+mod streams;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, Region},
@@ -35,11 +37,16 @@ use smithay_client_toolkit::{
 use tiny_skia::Pixmap;
 
 use discord::{Member, Voice};
+use streams::Streams;
 
 pub enum Msg {
     Voice(Voice),
     Fullscreen(bool, String),
     Avatar(String, Pixmap),
+    /// From the Vencord plugin, with the time it arrived.
+    Streams(Streams, Instant),
+    /// Periodic check that the plugin's data isn't stale.
+    Tick,
 }
 
 const HELP: &str = "\
@@ -132,6 +139,14 @@ fn demo_voice() -> Voice {
     }
 }
 
+/// In the demo, "Claudia" is sharing her screen and "sam" is watching it.
+fn demo_streams() -> Streams {
+    Streams {
+        live: ["80351110224678912".to_owned()].into(),
+        viewers: ["80351110224678913".to_owned()].into(),
+    }
+}
+
 struct Overlay {
     surface: LayerSurface,
     output: String,
@@ -151,6 +166,8 @@ struct App {
     fullscreen: bool,
     fs_output: String,
     voice: Voice,
+    streams: Streams,
+    streams_at: Option<Instant>,
     avatars: HashMap<String, Pixmap>,
     requested: HashSet<String>,
     avatar_tx: mpsc::Sender<(String, Option<String>)>,
@@ -182,6 +199,21 @@ impl App {
             Msg::Avatar(id, pm) => {
                 self.avatars.insert(id, pm);
             }
+            Msg::Streams(st, at) => {
+                if st.live != self.streams.live || st.viewers != self.streams.viewers {
+                    eprintln!("screen shares: {} live, {} watching you", st.live.len(), st.viewers.len());
+                }
+                self.streams = st;
+                self.streams_at = Some(at);
+            }
+            Msg::Tick => {
+                if self.streams_at.is_none_or(|t| t.elapsed() < streams::STALE) {
+                    return;
+                }
+                eprintln!("vencord plugin: no data for {}s, clearing screen shares", streams::STALE.as_secs());
+                self.streams = Streams::default();
+                self.streams_at = None;
+            }
         }
         self.update(qh);
     }
@@ -191,7 +223,7 @@ impl App {
         let members = visible_members(&self.voice, self.opts.only_speaking);
         let show = (self.fullscreen || self.opts.always) && self.voice.channel.is_some() && !members.is_empty();
         let want_output = if self.fullscreen { self.fs_output.clone() } else { String::new() };
-        let (w, h) = self.renderer.measure(&members);
+        let (w, h) = self.renderer.measure(&members, &self.streams);
         let (pt, pb) = self.pad();
         let size = (w, h + pt + pb);
 
@@ -263,7 +295,7 @@ impl App {
         let (pt, pb) = (pt as i32 * s, pb as i32 * s);
         let Some(mut pm) = Pixmap::new(w as u32, (h - pt - pb).max(1) as u32) else { return };
         let members = visible_members(&self.voice, self.opts.only_speaking);
-        self.renderer.draw(&mut pm, &members, &self.avatars, s as f32);
+        self.renderer.draw(&mut pm, &members, &self.streams, &self.avatars, s as f32);
 
         let Ok((buffer, canvas)) = self.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else {
             return;
@@ -342,9 +374,10 @@ fn snapshot(path: &str) {
     let mut r = render::Renderer::new();
     let voice = demo_voice();
     let members: Vec<&Member> = voice.members.iter().collect();
-    let (w, h) = r.measure(&members);
+    let st = demo_streams();
+    let (w, h) = r.measure(&members, &st);
     let mut pm = Pixmap::new(w, h).unwrap();
-    r.draw(&mut pm, &members, &HashMap::new(), 1.0);
+    r.draw(&mut pm, &members, &st, &HashMap::new(), 1.0);
     pm.save_png(path).expect("write png");
     println!("wrote {path} ({w}x{h})");
 }
@@ -406,7 +439,19 @@ fn main() {
     }
     if opts.demo {
         let _ = tx.send(Msg::Voice(demo_voice()));
+        // Far-future timestamp so the demo data never goes stale.
+        let _ = tx.send(Msg::Streams(demo_streams(), Instant::now() + Duration::from_secs(1 << 30)));
     } else {
+        // Screen shares from the Vencord plugin, plus a staleness check.
+        let t = tx.clone();
+        std::thread::spawn(move || streams::serve(move |m| { let _ = t.send(m); }));
+        let t = tx.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(5));
+            if t.send(Msg::Tick).is_err() {
+                break;
+            }
+        });
         let tx = tx.clone();
         std::thread::spawn(move || discord::run(move |m| { let _ = tx.send(m); }));
     }
@@ -422,6 +467,8 @@ fn main() {
         fullscreen: false,
         fs_output: String::new(),
         voice: Voice::default(),
+        streams: Streams::default(),
+        streams_at: None,
         avatars: HashMap::new(),
         requested: HashSet::new(),
         avatar_tx,

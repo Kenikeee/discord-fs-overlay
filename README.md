@@ -17,3 +17,33 @@ cargo build --release
 ```
 
 Options: `--corner tl|tr|bl|br|ml|mr` (ml/mr = middle of the left/right edge), `--margin <px>`, `--offset-y <px>` (with ml/mr: up is positive), `--only-speaking`, `--always`, `--demo`, `--snapshot <file.png>`.
+
+## Screen shares (optional Vencord plugin)
+
+Discord's local RPC doesn't say who is screen sharing or who is watching you,
+so that comes from a small Vencord plugin in [`vencord/discordFsOverlay`](vencord/discordFsOverlay).
+With it, the overlay shows a red **LIVE** badge next to anyone sharing their
+screen, and an **eye** next to everyone watching your stream.
+
+The plugin only reads Discord's stream store (it patches no Discord code), and
+sends the user IDs to `127.0.0.1:47822` from Discord's main process. Without
+the plugin the overlay works as before, just without these icons.
+
+Vencord user plugins need a Vencord built from source (Node.js and pnpm):
+
+```sh
+git clone https://github.com/Vendicated/Vencord ~/.local/share/Vencord-src
+cp -r vencord/discordFsOverlay ~/.local/share/Vencord-src/src/userplugins/
+cd ~/.local/share/Vencord-src
+pnpm install --frozen-lockfile
+pnpm build
+pnpm inject          # points Discord at this build
+```
+
+Restart Discord and turn on **DiscordFsOverlay** in Vencord's plugin settings.
+
+- **Vencord updates** (Settings → Vencord → Updater) pull and rebuild the source;
+  `src/userplugins` is git-ignored, so the plugin survives.
+- **Discord updates** can remove Vencord's injection. Run `pnpm inject` in the
+  Vencord folder again (not the official installer, which would put the
+  prebuilt Vencord back, without this plugin).

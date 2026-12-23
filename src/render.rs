@@ -8,6 +8,7 @@ use tiny_skia::{
 };
 
 use crate::discord::Member;
+use crate::streams::Streams;
 
 // Layout, in logical pixels.
 const ROW_H: f32 = 34.0;
@@ -16,11 +17,16 @@ const PILL_X: f32 = AV + 8.0;
 const PILL_H: f32 = 24.0;
 const FONT_PX: f32 = 14.0;
 const ICON: f32 = 14.0;
+const LIVE_PX: f32 = 10.0;
+const LIVE_H: f32 = 14.0;
+const LIVE_PAD: f32 = 5.0;
 const MAX_NAME_W: f32 = 200.0;
 pub const MAX_ROWS: usize = 12;
 
 const GREEN: (u8, u8, u8) = (0x23, 0xa5, 0x5a);
 const RED: (u8, u8, u8) = (0xf2, 0x3f, 0x43);
+const LIVE_RED: (u8, u8, u8) = (0xed, 0x42, 0x45);
+const EYE: (u8, u8, u8) = (0xdb, 0xde, 0xe1);
 
 pub struct Renderer {
     font: Font,
@@ -91,18 +97,23 @@ impl Renderer {
         out
     }
 
-    fn pill_w(&self, m: &Member) -> f32 {
-        let icons = m.muted as u8 + m.deafened as u8;
-        16.0 + self.text_width(&self.fit(&m.name), FONT_PX) + icons as f32 * (ICON + 4.0)
+    fn live_w(&self) -> f32 {
+        self.text_width("LIVE", LIVE_PX) + 2.0 * LIVE_PAD
+    }
+
+    fn pill_w(&self, m: &Member, st: &Streams) -> f32 {
+        let icons = m.muted as u8 + m.deafened as u8 + st.viewers.contains(&m.id) as u8;
+        let live = if st.live.contains(&m.id) { self.live_w() + 6.0 } else { 0.0 };
+        16.0 + self.text_width(&self.fit(&m.name), FONT_PX) + icons as f32 * (ICON + 4.0) + live
     }
 
     /// Logical size needed for these rows.
-    pub fn measure(&self, members: &[&Member]) -> (u32, u32) {
-        let w = members.iter().map(|m| PILL_X + self.pill_w(m)).fold(PILL_X + 40.0, f32::max);
+    pub fn measure(&self, members: &[&Member], st: &Streams) -> (u32, u32) {
+        let w = members.iter().map(|m| PILL_X + self.pill_w(m, st)).fold(PILL_X + 40.0, f32::max);
         ((w + 2.0).ceil() as u32, (members.len() as f32 * ROW_H).ceil().max(1.0) as u32)
     }
 
-    pub fn draw(&mut self, pm: &mut Pixmap, members: &[&Member], avatars: &HashMap<String, Pixmap>, s: f32) {
+    pub fn draw(&mut self, pm: &mut Pixmap, members: &[&Member], st: &Streams, avatars: &HashMap<String, Pixmap>, s: f32) {
         pm.fill(Color::TRANSPARENT);
         let t = Transform::from_scale(s, s);
         for (i, m) in members.iter().enumerate() {
@@ -135,7 +146,7 @@ impl Renderer {
 
             // Name pill.
             let py = i as f32 * ROW_H + (ROW_H - PILL_H) / 2.0;
-            let pw = self.pill_w(m);
+            let pw = self.pill_w(m, st);
             pm.fill_path(&rrect(PILL_X, py, pw, PILL_H, 6.0), &paint((0x11, 0x12, 0x14), 0.8), FillRule::Winding, t, None);
             let name = self.fit(&m.name);
             let lm = self.font.horizontal_line_metrics(FONT_PX).unwrap();
@@ -152,6 +163,21 @@ impl Renderer {
             }
             if m.deafened {
                 icon_deaf(pm, ix, iy, t);
+                ix += ICON + 4.0;
+            }
+            // Eye: this person is watching your screen share.
+            if st.viewers.contains(&m.id) {
+                icon_eye(pm, ix, iy, t);
+                ix += ICON + 4.0;
+            }
+            // Red LIVE badge: this person is screen sharing.
+            if st.live.contains(&m.id) {
+                let bx = ix + 2.0;
+                let by = py + (PILL_H - LIVE_H) / 2.0;
+                pm.fill_path(&rrect(bx, by, self.live_w(), LIVE_H, 3.0), &paint(LIVE_RED, 1.0), FillRule::Winding, t, None);
+                let lm = self.font.horizontal_line_metrics(LIVE_PX).unwrap();
+                let bl = by + (LIVE_H - (lm.ascent - lm.descent)) / 2.0 + lm.ascent;
+                self.text(pm, "LIVE", (bx + LIVE_PAD) * s, bl * s, LIVE_PX * s, 1.0);
             }
         }
     }
@@ -212,4 +238,16 @@ fn icon_deaf(pm: &mut Pixmap, x: f32, y: f32, t: Transform) {
     pm.stroke_path(&pb.finish().unwrap(), &red, &st, t, None);
     pm.fill_path(&rrect(x + 0.5, y + 8.0, 3.5, 5.5, 1.2), &red, FillRule::Winding, t, None);
     pm.fill_path(&rrect(x + 10.0, y + 8.0, 3.5, 5.5, 1.2), &red, FillRule::Winding, t, None);
+}
+
+fn icon_eye(pm: &mut Pixmap, x: f32, y: f32, t: Transform) {
+    let c = paint(EYE, 1.0);
+    let st = Stroke { width: 1.5, ..Default::default() };
+    let mut pb = PathBuilder::new();
+    pb.move_to(x + 0.5, y + 7.0);
+    pb.quad_to(x + 7.0, y - 1.5, x + 13.5, y + 7.0);
+    pb.quad_to(x + 7.0, y + 15.5, x + 0.5, y + 7.0);
+    pb.close();
+    pm.stroke_path(&pb.finish().unwrap(), &c, &st, t, None);
+    pm.fill_path(&PathBuilder::from_circle(x + 7.0, y + 7.0, 2.4).unwrap(), &c, FillRule::Winding, t, None);
 }
