@@ -72,8 +72,13 @@ pub fn start(tx: Sender<Msg>) -> zbus::Result<Connection> {
     let scripting = Proxy::new(&conn, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting")?;
     let _: bool = scripting.call("unloadScript", &(SCRIPT_NAME,))?;
     let id: i32 = scripting.call("loadScript", &(path.as_str(), SCRIPT_NAME))?;
-    let script = Proxy::new(&conn, "org.kde.KWin", format!("/Scripting/Script{id}"), "org.kde.kwin.Script")?;
-    let _: () = script.call("run", &())?;
+    if id < 0 {
+        return Err(zbus::Error::Failure("KWin refused to load the script".into()));
+    }
+    // Start it with Scripting.start() (runs every loaded-but-idle script), not
+    // /Scripting/Script<id>.run(): KWin reuses ids, and after a restart that
+    // path can still belong to the unloaded old script, so run() did nothing.
+    let _: () = scripting.call("start", &())?;
     Ok(conn)
 }
 

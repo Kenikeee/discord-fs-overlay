@@ -201,6 +201,12 @@ impl App {
                         let _ = self.avatar_tx.send((m.id.clone(), m.avatar.clone()));
                     }
                 }
+                if v.channel != self.voice.channel {
+                    match &v.channel {
+                        Some(_) => eprintln!("voice: joined a call ({} people)", v.members.len()),
+                        None => eprintln!("voice: left the call"),
+                    }
+                }
                 self.in_voice.store(v.channel.is_some(), Ordering::Relaxed);
                 self.voice = v;
             }
