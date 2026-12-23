@@ -2,12 +2,15 @@
 //! (Wayland) that only appears while a fullscreen app is focused.
 
 mod discord;
+mod inject;
 mod kwin;
 mod render;
 mod streams;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::mpsc;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use smithay_client_toolkit::{
@@ -59,6 +62,10 @@ USAGE: discord-fs-overlay [OPTIONS]
   --offset-y <px>         with ml/mr: move up (positive) or down (negative) from centre
   --only-speaking         list only people who are talking right now
   --always                show even when no fullscreen app is focused
+  --vencord <dir>         Vencord source folder to keep injected into Discord after
+                          Discord updates (default: ~/.local/share/Vencord-src;
+                          does nothing if it has no dist/patcher.js)
+  --no-vencord-reinject   never touch Discord's files
   --demo                  fake voice channel, no Discord needed (for testing the look)
   --snapshot <file.png>   render the demo list to a PNG and exit
   -h, --help              this text
@@ -72,6 +79,7 @@ struct Opts {
     demo: bool,
     snapshot: Option<String>,
     offset_y: i32,
+    vencord: Option<PathBuf>,
 }
 
 fn parse_args() -> Opts {
@@ -83,6 +91,7 @@ fn parse_args() -> Opts {
         demo: false,
         snapshot: None,
         offset_y: 0,
+        vencord: Some(inject::default_vencord_dir()),
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -100,6 +109,8 @@ fn parse_args() -> Opts {
             }
             "--margin" => o.margin = args.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| die("--margin takes a number")),
             "--offset-y" => o.offset_y = args.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| die("--offset-y takes a number")),
+            "--vencord" => o.vencord = Some(args.next().unwrap_or_else(|| die("--vencord takes a folder")).into()),
+            "--no-vencord-reinject" => o.vencord = None,
             "--only-speaking" => o.only_speaking = true,
             "--always" => o.always = true,
             "--demo" => o.demo = true,
@@ -168,6 +179,7 @@ struct App {
     voice: Voice,
     streams: Streams,
     streams_at: Option<Instant>,
+    in_voice: Arc<AtomicBool>,
     avatars: HashMap<String, Pixmap>,
     requested: HashSet<String>,
     avatar_tx: mpsc::Sender<(String, Option<String>)>,
@@ -189,6 +201,7 @@ impl App {
                         let _ = self.avatar_tx.send((m.id.clone(), m.avatar.clone()));
                     }
                 }
+                self.in_voice.store(v.channel.is_some(), Ordering::Relaxed);
                 self.voice = v;
             }
             Msg::Fullscreen(fs, out) => {
@@ -437,6 +450,11 @@ fn main() {
         let tx = tx.clone();
         std::thread::spawn(move || discord::avatars(avatar_rx, move |m| { let _ = tx.send(m); }));
     }
+    let in_voice = Arc::new(AtomicBool::new(false));
+    if let (Some(dir), false) = (opts.vencord.clone(), opts.demo) {
+        let iv = in_voice.clone();
+        std::thread::spawn(move || inject::watch(dir, iv));
+    }
     if opts.demo {
         let _ = tx.send(Msg::Voice(demo_voice()));
         // Far-future timestamp so the demo data never goes stale.
@@ -469,6 +487,7 @@ fn main() {
         voice: Voice::default(),
         streams: Streams::default(),
         streams_at: None,
+        in_voice,
         avatars: HashMap::new(),
         requested: HashSet::new(),
         avatar_tx,

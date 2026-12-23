@@ -44,6 +44,12 @@ Restart Discord and turn on **DiscordFsOverlay** in Vencord's plugin settings.
 
 - **Vencord updates** (Settings → Vencord → Updater) pull and rebuild the source;
   `src/userplugins` is git-ignored, so the plugin survives.
-- **Discord updates** can remove Vencord's injection. Run `pnpm inject` in the
-  Vencord folder again (not the official installer, which would put the
-  prebuilt Vencord back, without this plugin).
+- **Discord updates** install a fresh, unpatched copy of Discord. The overlay
+  watches for that and re-injects your Vencord build by itself, the same way
+  Vencord's installer does. If Discord already started unpatched, the overlay
+  restarts it when it started under two minutes ago and you're not in a voice
+  channel; otherwise it sends a notification asking you to restart Discord.
+  It also re-points Discord at your build if the official installer put the
+  prebuilt Vencord back. Use `--vencord <dir>` if your Vencord source lives
+  elsewhere, or `--no-vencord-reinject` to turn this off. Nothing happens if
+  the folder has no built `dist/patcher.js`.
